@@ -45,6 +45,14 @@ DB Architecture chart (High Level + ERD): `architecture.md` (mermaid)
 
 ## Run Instructions
 
+0. Make sure that [test data](https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce?resource=download) is in place. Should look like that:
+```text
+source/
+|-- olist_customers_dataset.csv
+|-- olist_orders_dataset.csv
+`-- olist_order_items_dataset.csv
+```
+
 1. Start services:
 
 ```bash
