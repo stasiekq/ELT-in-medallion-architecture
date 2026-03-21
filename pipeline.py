@@ -97,50 +97,27 @@ def upsert_silver_customers(cur):
 
     cur.execute(
         """
-        WITH normalized AS (
+        WITH ranked AS (
             SELECT
                 customer_id,
-                COALESCE(NULLIF(customer_unique_id, ''), customer_id) AS normalized_customer_unique_id,
-                customer_zip_code_prefix,
-                customer_city,
-                customer_state,
-                ingestion_id
-            FROM bronze.customers_raw
-            WHERE customer_id IS NOT NULL AND customer_id <> ''
-        ),
-        ranked AS (
-            SELECT
-                customer_id,
-                normalized_customer_unique_id,
-                customer_zip_code_prefix,
-                customer_city,
-                customer_state,
+                COALESCE(NULLIF(customer_unique_id, ''), customer_id) AS customer_unique_id,
+                customer_zip_code_prefix, customer_city, customer_state,
                 ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY ingestion_id DESC) AS rn_customer_id,
                 ROW_NUMBER() OVER (
-                    PARTITION BY normalized_customer_unique_id
+                    PARTITION BY COALESCE(NULLIF(customer_unique_id, ''), customer_id)
                     ORDER BY ingestion_id DESC, customer_id DESC
                 ) AS rn_unique_id
-            FROM normalized
+            FROM bronze.customers_raw
+            WHERE customer_id IS NOT NULL AND customer_id <> ''
         )
-        INSERT INTO silver.customers_cleaned (
-            customer_id,
-            customer_unique_id,
-            customer_zip_code_prefix,
-            customer_city,
-            customer_state
-        )
+        INSERT INTO silver.customers_cleaned (customer_id, customer_unique_id, customer_zip_code_prefix, customer_city, customer_state)
         SELECT
-            customer_id,
-            normalized_customer_unique_id,
-            CASE
-                WHEN customer_zip_code_prefix ~ '^\\d+$' THEN customer_zip_code_prefix::INTEGER
-                ELSE NULL
-            END,
+            customer_id, customer_unique_id,
+            CASE WHEN customer_zip_code_prefix ~ '^\\d+$' THEN customer_zip_code_prefix::INTEGER END,
             NULLIF(customer_city, ''),
             NULLIF(customer_state, '')
         FROM ranked
-        WHERE rn_customer_id = 1
-          AND rn_unique_id = 1;
+        WHERE rn_customer_id = 1 AND rn_unique_id = 1;
         """
     )
 
@@ -152,31 +129,16 @@ def build_silver_orders(cur):
         """
         WITH dedup AS (
             SELECT
-                order_id,
-                customer_id,
-                order_status,
-                order_purchase_timestamp,
-                order_approved_at,
-                order_delivered_carrier_date,
-                order_delivered_customer_date,
-                order_estimated_delivery_date,
+                order_id, customer_id, order_status, order_purchase_timestamp,
+                order_approved_at, order_delivered_carrier_date,
+                order_delivered_customer_date, order_estimated_delivery_date,
                 ROW_NUMBER() OVER (PARTITION BY order_id ORDER BY ingestion_id DESC) AS rn
             FROM bronze.orders_raw
         )
-        INSERT INTO silver.orders_cleaned (
-            order_id,
-            customer_id,
-            order_status,
-            order_purchase_ts,
-            order_approved_ts,
-            order_delivered_carrier_ts,
-            order_delivered_customer_ts,
-            order_estimated_delivery_ts
-        )
+        INSERT INTO silver.orders_cleaned
+            (order_id, customer_id, order_status, order_purchase_ts, order_approved_ts, order_delivered_carrier_ts, order_delivered_customer_ts, order_estimated_delivery_ts)
         SELECT
-            d.order_id,
-            d.customer_id,
-            d.order_status,
+            d.order_id, d.customer_id, d.order_status,
             d.order_purchase_timestamp::timestamptz,
             NULLIF(d.order_approved_at, '')::timestamptz,
             NULLIF(d.order_delivered_carrier_date, '')::timestamptz,
@@ -185,10 +147,8 @@ def build_silver_orders(cur):
         FROM dedup d
         JOIN silver.customers_cleaned c ON c.customer_id = d.customer_id
         WHERE d.rn = 1
-          AND d.order_id IS NOT NULL
-          AND d.order_id <> ''
-          AND d.customer_id IS NOT NULL
-          AND d.customer_id <> ''
+          AND COALESCE(d.order_id, '') <> ''
+          AND COALESCE(d.customer_id, '') <> ''
           AND d.order_purchase_timestamp ~ '^\\d{4}-\\d{2}-\\d{2}';
         """
     )
@@ -200,7 +160,7 @@ def build_silver_orders(cur):
             'bronze',
             'orders_raw',
             'Missing key fields, unknown customer, or invalid purchase timestamp',
-            to_jsonb(x)
+            to_jsonb(d)
         FROM (
             SELECT d.*
             FROM (
@@ -208,16 +168,14 @@ def build_silver_orders(cur):
                 FROM bronze.orders_raw
             ) d
             LEFT JOIN silver.customers_cleaned c ON c.customer_id = d.customer_id
-            WHERE d.rn = 1
-              AND (
-                    d.order_id IS NULL OR d.order_id = ''
-                 OR d.customer_id IS NULL OR d.customer_id = ''
-                 OR c.customer_id IS NULL
-                 OR d.order_purchase_timestamp IS NULL
-                 OR d.order_purchase_timestamp = ''
-                 OR d.order_purchase_timestamp !~ '^\\d{4}-\\d{2}-\\d{2}'
-              )
-        ) x;
+            WHERE d.rn = 1 AND (
+                COALESCE(d.order_id, '') = ''
+                OR COALESCE(d.customer_id, '') = ''
+                OR c.customer_id IS NULL
+                OR COALESCE(d.order_purchase_timestamp, '') = ''
+                OR d.order_purchase_timestamp !~ '^\\d{4}-\\d{2}-\\d{2}'
+            )
+        ) d;
         """
     )
 
@@ -229,32 +187,15 @@ def build_silver_order_items(cur):
         """
         WITH dedup AS (
             SELECT
-                order_id,
-                order_item_id,
-                product_id,
-                seller_id,
-                shipping_limit_date,
-                price,
-                freight_value,
-                ROW_NUMBER() OVER (
-                    PARTITION BY order_id, order_item_id
-                    ORDER BY ingestion_id DESC
-                ) AS rn
+                order_id, order_item_id, product_id, seller_id,
+                shipping_limit_date, price, freight_value,
+                ROW_NUMBER() OVER (PARTITION BY order_id, order_item_id ORDER BY ingestion_id DESC) AS rn
             FROM bronze.order_items_raw
         )
-        INSERT INTO silver.order_items_cleaned (
-            order_id,
-            order_item_id,
-            product_id,
-            seller_id,
-            shipping_limit_ts,
-            price,
-            freight_value
-        )
+        INSERT INTO silver.order_items_cleaned
+            (order_id, order_item_id, product_id, seller_id, shipping_limit_ts, price, freight_value)
         SELECT
-            d.order_id,
-            d.order_item_id::INTEGER,
-            d.product_id,
+            d.order_id, d.order_item_id::INTEGER, d.product_id,
             NULLIF(d.seller_id, ''),
             NULLIF(d.shipping_limit_date, '')::timestamptz,
             d.price::NUMERIC(12,2),
@@ -262,11 +203,9 @@ def build_silver_order_items(cur):
         FROM dedup d
         JOIN silver.orders_cleaned o ON o.order_id = d.order_id
         WHERE d.rn = 1
-          AND d.order_id IS NOT NULL
-          AND d.order_id <> ''
+          AND COALESCE(d.order_id, '') <> ''
           AND d.order_item_id ~ '^\\d+$'
-          AND d.product_id IS NOT NULL
-          AND d.product_id <> ''
+          AND COALESCE(d.product_id, '') <> ''
           AND d.price ~ '^\\d+(\\.\\d+)?$'
           AND d.freight_value ~ '^\\d+(\\.\\d+)?$';
         """
@@ -279,7 +218,7 @@ def build_silver_order_items(cur):
             'bronze',
             'order_items_raw',
             'Missing keys, invalid numeric format, or order not found',
-            to_jsonb(x)
+            to_jsonb(d)
         FROM (
             SELECT d.*
             FROM (
@@ -287,16 +226,15 @@ def build_silver_order_items(cur):
                 FROM bronze.order_items_raw
             ) d
             LEFT JOIN silver.orders_cleaned o ON o.order_id = d.order_id
-            WHERE d.rn = 1
-              AND (
-                    d.order_id IS NULL OR d.order_id = ''
-                 OR d.order_item_id IS NULL OR d.order_item_id !~ '^\\d+$'
-                 OR d.product_id IS NULL OR d.product_id = ''
-                 OR d.price IS NULL OR d.price !~ '^\\d+(\\.\\d+)?$'
-                 OR d.freight_value IS NULL OR d.freight_value !~ '^\\d+(\\.\\d+)?$'
-                 OR o.order_id IS NULL
-              )
-        ) x;
+            WHERE d.rn = 1 AND (
+                COALESCE(d.order_id, '') = ''
+                OR COALESCE(d.order_item_id, '') !~ '^\\d+$'
+                OR COALESCE(d.product_id, '') = ''
+                OR COALESCE(d.price, '') !~ '^\\d+(\\.\\d+)?$'
+                OR COALESCE(d.freight_value, '') !~ '^\\d+(\\.\\d+)?$'
+                OR o.order_id IS NULL
+            )
+        ) d;
         """
     )
 
